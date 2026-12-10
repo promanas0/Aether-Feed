@@ -1,8 +1,11 @@
 export interface Profile {
   id: string;
   email: string;
+  recovery_email?: string;
+  recovery_phone?: string;
   first_name: string;
   last_name: string;
+  name?: string;
   display_name: string;
   username: string;
   avatar_url: string;
@@ -14,12 +17,14 @@ export interface Profile {
   website?: string;
   is_verified: boolean;
   is_golden_verified?: boolean; // Exclusive Golden Checkmark badge
-  is_admin?: boolean; // Admin privileges flag
+  role?: 'user' | 'admin';
+  is_admin?: boolean; // Derived / synced from role === 'admin'
   posting_timeout_until?: string; // Timeout ISO date string or 'indefinite'
   is_banned?: boolean; // Account banned status
   followers: string[]; // User IDs who follow this user
   following: string[]; // User IDs this user follows
   total_votes_received: number;
+  last_active_at?: string;
   created_at: string;
   updated_at?: string;
   password_hash?: string;
@@ -52,6 +57,8 @@ export interface Post {
   votes_up: number;
   votes_down: number;
   net_votes: number; // votes_up - votes_down
+  reposts_count?: number;
+  reposted_by?: string[];
   comments_count?: number;
   is_pinned_home?: boolean; // Pinned globally to home feed by Admin
   is_pinned_profile?: boolean; // Pinned to creator's profile
@@ -82,12 +89,34 @@ export interface VoteRecord {
   created_at: string;
 }
 
+export interface ContentReport {
+  id: string;
+  reporter_id: string;
+  target_type: 'post' | 'reply' | 'user';
+  target_id: string;
+  reason: string;
+  details?: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  resolved_by?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface PlatformSettings {
+  id: string;
+  signups_enabled: boolean;
+  maintenance_mode: boolean;
+  pinned_announcement: string;
+  announcement_active: boolean;
+  updated_at?: string;
+}
+
 export interface NotificationItem {
   id: string;
   user_id: string; // Recipient
   actor_id: string; // Sender / poster / voter / follower
   post_id?: string;
-  type: 'new_post' | 'vote_up' | 'vote_down' | 'follow' | 'tag' | 'comment' | 'dm' | 'mention';
+  type: 'new_post' | 'vote_up' | 'vote_down' | 'follow' | 'tag' | 'comment' | 'dm' | 'mention' | 'repost';
   is_read: boolean;
   created_at: string;
   actor?: Profile;
@@ -134,4 +163,3 @@ export interface ToastMessage {
   description?: string;
   type: 'info' | 'success' | 'broadcast' | 'vote';
 }
-

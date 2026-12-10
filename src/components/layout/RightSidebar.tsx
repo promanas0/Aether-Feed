@@ -6,7 +6,7 @@ import { DEFAULT_DLICOM_AVATAR } from '../../lib/storage';
 interface RightSidebarProps {
   leaderboard: Array<Profile & { rank: number; posts_count: number }>;
   registeredUsers: Profile[];
-  currentUser: Profile;
+  currentUser: Profile | null;
   onSelectUser: (user: Profile) => void;
   onToggleFollow: (targetUserId: string) => void;
   onSelectTag: (tag: string) => void;
@@ -26,12 +26,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
   // Filter registered users for who to follow (exclude current user and already followed)
   const whoToFollow = registeredUsers
-    .filter(u => u.id !== currentUser.id && !currentUser.following.includes(u.id))
+    .filter(u => !currentUser || (u.id !== currentUser.id && !currentUser.following.includes(u.id)))
     .slice(0, 3);
 
   return (
     <aside className="w-80 shrink-0 hidden lg:block space-y-4 sticky top-20 h-[calc(100vh-6rem)] select-none">
-      
+
       {/* Top 3 Leaderboard Widget */}
       <div className="p-4 bg-[#1C2541] border border-[#334155] rounded-2xl">
         <div className="flex items-center justify-between mb-3">
@@ -120,10 +120,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
         <div className="space-y-3">
           {whoToFollow.map((user) => {
-            const isFollowing = currentUser.following.includes(user.id);
+            const isFollowing = Boolean(currentUser && currentUser.following.includes(user.id));
             return (
               <div key={user.id} className="flex items-center justify-between gap-2">
-                <div 
+                <div
                   onClick={() => onSelectUser(user)}
                   className="flex items-center gap-2.5 min-w-0 cursor-pointer group flex-1"
                 >
@@ -150,11 +150,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
 
                 <button
                   onClick={() => onToggleFollow(user.id)}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold shrink-0 transition-all ${
-                    isFollowing
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold shrink-0 transition-all ${isFollowing
                       ? 'bg-[#1E293B] text-slate-300 hover:text-rose-400 border border-[#334155]'
                       : 'bg-blue-600 hover:bg-blue-500 text-white shadow-glow-sm'
-                  }`}
+                    }`}
                 >
                   {isFollowing ? (
                     <span className="flex items-center gap-1">

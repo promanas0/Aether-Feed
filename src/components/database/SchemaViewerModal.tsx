@@ -7,81 +7,71 @@ interface SchemaViewerModalProps {
 }
 
 const SQL_SCHEMA = `-- ==========================================================
--- AETHER FEED: Supabase / PostgreSQL Production Schema
--- Pure Blue Minimalist Social Architecture
+-- AETHER FEED: Clean Fresh Supabase / PostgreSQL Schema
+-- Custom Username + Password Auth & Full Admin Controls
+-- See supabase_schema.sql at project root for full migration
 -- ==========================================================
 
--- 1. PROFILES TABLE
-CREATE TABLE IF NOT EXISTS public.profiles (
-    id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+-- 1. USERS TABLE
+CREATE TABLE IF NOT EXISTS public.users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
     username TEXT UNIQUE NOT NULL,
-    display_name TEXT NOT NULL,
-    avatar_url TEXT DEFAULT '',
-    bio TEXT DEFAULT '',
-    total_votes_received INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+    password_hash TEXT NOT NULL DEFAULT '',
+    recovery_email TEXT DEFAULT '',
+    recovery_phone TEXT DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+    is_banned BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now())
 );
-
--- Index for leaderboard performance (Rank 1 to 100 fast retrieval)
-CREATE INDEX IF NOT EXISTS idx_profiles_total_votes ON public.profiles (total_votes_received DESC, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_profiles_username ON public.profiles (username);
 
 -- 2. POSTS TABLE
 CREATE TABLE IF NOT EXISTS public.posts (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-    title TEXT NOT NULL,
-    image_url TEXT NOT NULL,
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    title TEXT DEFAULT '',
     description TEXT DEFAULT '',
-    votes_count INTEGER NOT NULL DEFAULT 0,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+    image_data TEXT DEFAULT '',
+    video_data TEXT DEFAULT '',
+    media_type TEXT NOT NULL DEFAULT 'text',
+    votes_up INTEGER NOT NULL DEFAULT 0,
+    votes_down INTEGER NOT NULL DEFAULT 0,
+    net_votes INTEGER NOT NULL DEFAULT 0,
+    reposts_count INTEGER NOT NULL DEFAULT 0,
+    is_pinned_home BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- Index for feed sorting (Trending, Latest, Top Voted)
-CREATE INDEX IF NOT EXISTS idx_posts_created_at ON public.posts (created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_posts_votes_count ON public.posts (votes_count DESC);
-
--- 3. VOTES TABLE (Anti-duplicate tracking)
-CREATE TABLE IF NOT EXISTS public.votes (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
-    post_id UUID NOT NULL REFERENCES public.posts(id) ON DELETE CASCADE,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
-    CONSTRAINT unique_user_post_vote UNIQUE(user_id, post_id)
+-- 3. LIKES TABLE
+CREATE TABLE IF NOT EXISTS public.likes (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    post_id TEXT NOT NULL REFERENCES public.posts(id) ON DELETE CASCADE,
+    type TEXT NOT NULL DEFAULT 'up' CHECK (type IN ('up', 'down')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now()),
+    CONSTRAINT unique_user_post_like UNIQUE (user_id, post_id)
 );
 
--- 4. NOTIFICATIONS TABLE
-CREATE TABLE IF NOT EXISTS public.notifications (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE, -- recipient
-    actor_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE, -- sender
-    post_id UUID REFERENCES public.posts(id) ON DELETE CASCADE,
-    is_read BOOLEAN NOT NULL DEFAULT false,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+-- 4. REPLIES TABLE
+CREATE TABLE IF NOT EXISTS public.replies (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL REFERENCES public.posts(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    parent_comment_id TEXT DEFAULT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- ATOMIC VOTE TRIGGER
-CREATE OR REPLACE FUNCTION public.handle_vote_change()
-RETURNS TRIGGER AS $$
-DECLARE
-    post_author_id UUID;
-BEGIN
-    IF (TG_OP = 'INSERT') THEN
-        UPDATE public.posts SET votes_count = votes_count + 1 WHERE id = NEW.post_id RETURNING user_id INTO post_author_id;
-        IF post_author_id IS NOT NULL THEN
-            UPDATE public.profiles SET total_votes_received = total_votes_received + 1 WHERE id = post_author_id;
-        END IF;
-        RETURN NEW;
-    ELSIF (TG_OP = 'DELETE') THEN
-        UPDATE public.posts SET votes_count = GREATEST(0, votes_count - 1) WHERE id = OLD.post_id RETURNING user_id INTO post_author_id;
-        IF post_author_id IS NOT NULL THEN
-            UPDATE public.profiles SET total_votes_received = GREATEST(0, total_votes_received - 1) WHERE id = post_author_id;
-        END IF;
-        RETURN OLD;
-    END IF;
-    RETURN NULL;
-END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;`;
+-- 5. REPORTS TABLE
+CREATE TABLE IF NOT EXISTS public.reports (
+    id TEXT PRIMARY KEY,
+    reporter_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    target_type TEXT NOT NULL CHECK (target_type IN ('post', 'reply', 'user')),
+    target_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now())
+);`;
 
 export const SchemaViewerModal: React.FC<SchemaViewerModalProps> = ({ isOpen, onClose }) => {
   const [copied, setCopied] = useState(false);

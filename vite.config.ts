@@ -2,6 +2,25 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
+
+const hashPasswordNode = (password: string): string => {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHash('sha256').update(`${salt}:${password}`).digest('hex');
+  return `sha256$${salt}$${digest}`;
+};
+
+const verifyPasswordNode = (password: string, storedHash: string): boolean => {
+  if (!storedHash) return false;
+  if (storedHash.startsWith('sha256$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return false;
+    const [, salt, expected] = parts;
+    const actual = crypto.createHash('sha256').update(`${salt}:${password}`).digest('hex');
+    return actual === expected;
+  }
+  return storedHash === password;
+};
 
 function databaseApiPlugin(): Plugin {
   const storageDir = path.resolve(process.cwd(), 'storage');
@@ -98,9 +117,11 @@ function databaseApiPlugin(): Plugin {
 
               const users = readJson(usersFile, []);
               const userEmail = (userUpdates.email || '').toLowerCase().trim();
+              const userHandle = (userUpdates.username || '').toLowerCase().trim();
               const idx = users.findIndex((u: any) => 
                 (userUpdates.id && u.id === userUpdates.id) || 
-                (userEmail && (u.email || '').toLowerCase().trim() === userEmail)
+                (userHandle && (u.username || '').toLowerCase().trim() === userHandle) ||
+                (userEmail && !userEmail.endsWith('@aetherfeed.io') && (u.email || '').toLowerCase().trim() === userEmail)
               );
 
               let updatedUser;
@@ -307,30 +328,43 @@ function databaseApiPlugin(): Plugin {
           return;
         }
 
-        // POST /api/auth/login
+        // POST /api/auth/login (Username + Password)
         if (pathname === '/api/auth/login' && req.method === 'POST') {
           let body = '';
           req.on('data', (chunk) => (body += chunk));
           req.on('end', () => {
             try {
-              const { email, password } = JSON.parse(body || '{}');
+              const { username, email, password } = JSON.parse(body || '{}');
               const users = readJson(usersFile, []);
+              const cleanUsername = (username || '').replace(/^@/, '').toLowerCase().trim();
               const cleanEmail = (email || '').toLowerCase().trim();
-              const user = users.find((u: any) => (u.email || '').toLowerCase().trim() === cleanEmail);
+
+              const user = users.find((u: any) =>
+                (cleanUsername && (u.username || '').toLowerCase().trim() === cleanUsername) ||
+                (!cleanUsername && cleanEmail && (u.email || '').toLowerCase().trim() === cleanEmail)
+              );
 
               if (!user) {
                 res.setHeader('Content-Type', 'application/json');
                 res.statusCode = 200;
-                res.end(JSON.stringify({ success: false, message: 'No registered account found with this email. Please create an account first.' }));
+                res.end(JSON.stringify({ success: false, message: 'No account found with this username.' }));
                 return;
               }
 
-              if (user.password_hash && user.password_hash !== String(password || '').trim()) {
+              const rawPass = String(password || '').trim();
+              if (user.password_hash && !verifyPasswordNode(rawPass, user.password_hash)) {
                 res.setHeader('Content-Type', 'application/json');
                 res.statusCode = 200;
                 res.end(JSON.stringify({ success: false, message: 'Incorrect password. Please try again.' }));
                 return;
               }
+
+              // Upgrade legacy plaintext hash on login
+              if (user.password_hash && !user.password_hash.startsWith('sha256$')) {
+                user.password_hash = hashPasswordNode(rawPass);
+              }
+              user.last_active_at = new Date().toISOString();
+              writeJson(usersFile, users);
 
               res.setHeader('Content-Type', 'application/json');
               res.statusCode = 200;
@@ -344,7 +378,7 @@ function databaseApiPlugin(): Plugin {
           return;
         }
 
-        // POST /api/auth/register
+        // POST /api/auth/register (Full Name + Unique Username + Password)
         if (pathname === '/api/auth/register' && req.method === 'POST') {
           let body = '';
           req.on('data', (chunk) => (body += chunk));
@@ -352,30 +386,39 @@ function databaseApiPlugin(): Plugin {
             try {
               const incoming = JSON.parse(body || '{}');
               const user = incoming.user || incoming;
-              if (!user || !user.email) {
+              const cleanUsername = (user?.username || '').replace(/^@/, '').toLowerCase().trim();
+              if (!user || !cleanUsername) {
                 res.setHeader('Content-Type', 'application/json');
                 res.statusCode = 400;
-                res.end(JSON.stringify({ success: false, message: 'Invalid user data' }));
+                res.end(JSON.stringify({ success: false, message: 'Invalid user data: username is required.' }));
                 return;
               }
 
               const users = readJson(usersFile, []);
-              const cleanEmail = user.email.toLowerCase().trim();
-              const existingIdx = users.findIndex((u: any) => (u.email || '').toLowerCase().trim() === cleanEmail);
+              const existingIdx = users.findIndex((u: any) => (u.username || '').toLowerCase().trim() === cleanUsername);
 
               if (existingIdx !== -1) {
                 res.setHeader('Content-Type', 'application/json');
                 res.statusCode = 400;
-                res.end(JSON.stringify({ success: false, message: 'An account already exists with this email address. Please sign in instead.' }));
+                res.end(JSON.stringify({ success: false, message: 'That username is already taken.' }));
                 return;
               }
 
-              users.unshift(user);
+              const safeUser = {
+                ...user,
+                username: cleanUsername,
+                role: user.role === 'admin' ? 'admin' : 'user',
+                password_hash: user.password_hash && !user.password_hash.startsWith('sha256$')
+                  ? hashPasswordNode(user.password_hash)
+                  : (user.password_hash || ''),
+              };
+
+              users.unshift(safeUser);
               writeJson(usersFile, users);
 
               res.setHeader('Content-Type', 'application/json');
               res.statusCode = 200;
-              res.end(JSON.stringify({ success: true, user, message: 'Account registered successfully.' }));
+              res.end(JSON.stringify({ success: true, user: safeUser, message: 'Account registered successfully.' }));
             } catch (e: any) {
               res.setHeader('Content-Type', 'application/json');
               res.statusCode = 400;
@@ -411,13 +454,13 @@ function databaseApiPlugin(): Plugin {
               
               // If incoming specific user sent, merge it
               const userMap = new Map<string, any>();
-              const emailMap = new Map<string, string>();
+              const usernameMap = new Map<string, string>();
 
               filteredCurrentUsers.forEach((u: any) => {
                 if (u && u.id) {
                   userMap.set(u.id, u);
-                  if (u.email) {
-                    emailMap.set(u.email.toLowerCase().trim(), u.id);
+                  if (u.username) {
+                    usernameMap.set(u.username.toLowerCase().trim(), u.id);
                   }
                 }
               });
@@ -425,15 +468,18 @@ function databaseApiPlugin(): Plugin {
               // Process single user update or users list if provided
               const incomingUsers = incoming.user ? [incoming.user] : (incoming.users || []);
               incomingUsers.filter((u: any) => u && !FAKE_MOCK_IDS.includes(u.id)).forEach((u: any) => {
-                const userEmail = (u.email || '').toLowerCase().trim();
-                if (userEmail && emailMap.has(userEmail)) {
-                  const existingId = emailMap.get(userEmail)!;
+                const uName = (u.username || '').toLowerCase().trim();
+                if (u.id && userMap.has(u.id)) {
+                  const existing = userMap.get(u.id) || {};
+                  userMap.set(u.id, { ...existing, ...u, id: u.id });
+                } else if (uName && usernameMap.has(uName)) {
+                  const existingId = usernameMap.get(uName)!;
                   const existing = userMap.get(existingId) || {};
                   userMap.set(existingId, { ...existing, ...u, id: existingId });
                 } else if (u.id) {
                   userMap.set(u.id, u);
-                  if (userEmail) {
-                    emailMap.set(userEmail, u.id);
+                  if (uName) {
+                    usernameMap.set(uName, u.id);
                   }
                 }
               });

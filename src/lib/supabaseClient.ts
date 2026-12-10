@@ -1,8 +1,6 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const SUPABASE_CONFIG_KEY = 'aether_supabase_config_v1';
-const DEFAULT_SUPABASE_URL = 'https://eekdcgoeybphyqwfwgjs.supabase.co';
-const DEFAULT_SUPABASE_KEY = 'sb_publishable_VLP93NzwJavPGFQpYVccwA_v4fE_g_2';
+const SUPABASE_CONFIG_KEY = 'aether_supabase_config_v2';
 
 export interface SupabaseConfig {
   url: string;
@@ -11,28 +9,45 @@ export interface SupabaseConfig {
 }
 
 export const getStoredSupabaseConfig = (): SupabaseConfig => {
-  const envUrl = (import.meta as any).env?.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL;
-  const envKey = (import.meta as any).env?.VITE_SUPABASE_ANON_KEY || DEFAULT_SUPABASE_KEY;
+  const envUrl = ((import.meta as any).env?.VITE_SUPABASE_URL || '').trim();
+  const envKey = ((import.meta as any).env?.VITE_SUPABASE_ANON_KEY || '').trim();
 
   try {
     const saved = localStorage.getItem(SUPABASE_CONFIG_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
-      if (parsed && parsed.url && parsed.anonKey && parsed.isEnabled !== false) {
-        return parsed;
+      if (parsed && parsed.url && parsed.anonKey) {
+        return {
+          url: String(parsed.url).trim(),
+          anonKey: String(parsed.anonKey).trim(),
+          isEnabled: parsed.isEnabled !== false,
+        };
       }
     }
-  } catch {}
+  } catch {
+    // ignore malformed local config
+  }
 
   return {
     url: envUrl,
     anonKey: envKey,
-    isEnabled: true,
+    isEnabled: Boolean(envUrl && envKey),
   };
 };
 
 export const saveSupabaseConfig = (config: SupabaseConfig): void => {
   localStorage.setItem(SUPABASE_CONFIG_KEY, JSON.stringify(config));
+  cachedClient = null;
+  lastUrl = '';
+  lastKey = '';
+  window.dispatchEvent(new Event('aether_supabase_config_change'));
+};
+
+export const clearSupabaseConfig = (): void => {
+  localStorage.removeItem(SUPABASE_CONFIG_KEY);
+  cachedClient = null;
+  lastUrl = '';
+  lastKey = '';
   window.dispatchEvent(new Event('aether_supabase_config_change'));
 };
 
@@ -43,6 +58,10 @@ let lastKey = '';
 export const getSupabaseClient = (): SupabaseClient | null => {
   const config = getStoredSupabaseConfig();
   if (!config.isEnabled || !config.url || !config.anonKey) {
+    return null;
+  }
+
+  if (!config.url.startsWith('http')) {
     return null;
   }
 
@@ -77,7 +96,7 @@ export const testSupabaseConnection = async (
 
   try {
     const tempClient = createClient(url, anonKey);
-    const { error } = await tempClient.from('profiles').select('id').limit(1);
+    const { error } = await tempClient.from('users').select('id').limit(1);
 
     if (error) {
       console.warn('[Aether Feed] Supabase connection test returned error:', error);
@@ -87,7 +106,7 @@ export const testSupabaseConnection = async (
       };
     }
 
-    return { success: true, message: 'Supabase connected successfully!' };
+    return { success: true, message: 'Supabase connected successfully (users table verified)!' };
   } catch (err: any) {
     console.error('[Aether Feed] Connection test exception:', err);
     return {

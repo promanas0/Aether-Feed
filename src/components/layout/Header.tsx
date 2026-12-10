@@ -15,7 +15,8 @@ import {
   ShieldCheck,
   ArrowRight,
   Repeat,
-  Crown
+  Crown,
+  LogIn
 } from 'lucide-react';
 import type { Profile, NotificationItem, ThemeMode, Post } from '../../types';
 import { isUserAdmin, DEFAULT_DLICOM_AVATAR } from '../../lib/storage';
@@ -23,7 +24,7 @@ import { NotificationFlyout } from './NotificationFlyout';
 import { VerifiedBadge } from '../ui/VerifiedBadge';
 
 interface HeaderProps {
-  currentUser: Profile;
+  currentUser: Profile | null;
   allUsers?: Profile[];
   allPosts?: Post[];
   notifications: NotificationItem[];
@@ -36,6 +37,7 @@ interface HeaderProps {
   onOpenProfile: (profile: Profile) => void;
   onOpenSettings: () => void;
   onSignOut: () => void;
+  onOpenAuthModal?: (mode?: 'login' | 'signup', prompt?: string) => void;
   onOpenAccountSwitcher?: () => void;
   onOpenAdminPanel?: () => void;
   onMarkAllNotificationsRead: () => void;
@@ -60,6 +62,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenProfile,
   onOpenSettings,
   onSignOut,
+  onOpenAuthModal,
   onOpenAccountSwitcher,
   onOpenAdminPanel,
   onMarkAllNotificationsRead,
@@ -304,152 +307,164 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </button>
 
-          {/* Notification Bell */}
-          <div className="relative">
-            <button
-              onClick={() => {
-                const nextState = !isNotifOpen;
-                setIsNotifOpen(nextState);
-                if (nextState && unreadCount > 0) {
-                  onMarkAllNotificationsRead();
-                }
-              }}
-              className={`relative p-2 rounded-xl border transition-all cursor-pointer ${
-                isNotifOpen 
-                  ? 'bg-blue-600/20 border-blue-500 text-blue-300' 
-                  : 'text-slate-300 hover:text-white bg-[#1C2541] hover:bg-[#2A3756] border-[#334155]'
-              }`}
-              aria-label="Notifications"
-            >
-              <Bell className="w-4 h-4" />
-              {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 flex items-center justify-center bg-blue-600 border-2 border-[#0B132B] rounded-full text-[9px] font-bold text-white shadow-glow-sm">
-                  {unreadCount > 9 ? '9+' : unreadCount}
-                </span>
-              )}
-            </button>
-
-            <NotificationFlyout
-              notifications={notifications}
-              isOpen={isNotifOpen}
-              onClose={() => setIsNotifOpen(false)}
-              onMarkAllRead={onMarkAllNotificationsRead}
-              onClearRead={onClearReadNotifications}
-              onSelectPost={onSelectPostFromNotif}
-              onOpenDms={onOpenDms}
-              onOpenChat={onOpenChat}
-            />
-          </div>
-
-          {/* Current User Profile Menu */}
-          <div className="relative">
-            <button
-              onClick={() => setIsMenuOpen(!isMenuOpen)}
-              className="flex items-center gap-2 p-1 pl-1.5 pr-2.5 rounded-xl bg-[#1C2541] hover:bg-[#2A3756] border border-[#334155] transition-all cursor-pointer"
-            >
-              <img
-                src={currentUser.avatar_url || DEFAULT_DLICOM_AVATAR}
-                alt={currentUser.display_name || 'User'}
-                onError={(e) => {
-                  (e.currentTarget as HTMLImageElement).src = DEFAULT_DLICOM_AVATAR;
+          {/* Notification Bell (Logged-in users only) */}
+          {currentUser && (
+            <div className="relative">
+              <button
+                onClick={() => {
+                  const nextState = !isNotifOpen;
+                  setIsNotifOpen(nextState);
+                  if (nextState && unreadCount > 0) {
+                    onMarkAllNotificationsRead();
+                  }
                 }}
-                className="w-7 h-7 rounded-lg object-cover border border-blue-500/40 shrink-0"
+                className={`relative p-2 rounded-xl border transition-all cursor-pointer ${
+                  isNotifOpen 
+                    ? 'bg-blue-600/20 border-blue-500 text-blue-300' 
+                    : 'text-slate-300 hover:text-white bg-[#1C2541] hover:bg-[#2A3756] border-[#334155]'
+                }`}
+                aria-label="Notifications"
+              >
+                <Bell className="w-4 h-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 flex items-center justify-center bg-blue-600 border-2 border-[#0B132B] rounded-full text-[9px] font-bold text-white shadow-glow-sm">
+                    {unreadCount > 9 ? '9+' : unreadCount}
+                  </span>
+                )}
+              </button>
+
+              <NotificationFlyout
+                notifications={notifications}
+                isOpen={isNotifOpen}
+                onClose={() => setIsNotifOpen(false)}
+                onMarkAllRead={onMarkAllNotificationsRead}
+                onClearRead={onClearReadNotifications}
+                onSelectPost={onSelectPostFromNotif}
+                onOpenDms={onOpenDms}
+                onOpenChat={onOpenChat}
               />
-              <span className="text-xs font-semibold text-slate-200 hidden md:inline max-w-[90px] truncate">
-                {currentUser.first_name || currentUser.display_name || currentUser.username || 'User'}
-              </span>
-              <ChevronDown className="w-3 h-3 text-slate-400" />
+            </div>
+          )}
+
+          {/* Guest Login / Sign Up Button OR Logged-in User Profile Menu */}
+          {!currentUser ? (
+            <button
+              onClick={() => onOpenAuthModal?.('login')}
+              className="flex items-center gap-1.5 px-3.5 sm:px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white rounded-xl text-xs font-bold shadow-glow transition-all active:scale-95 cursor-pointer shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Login / Sign Up</span>
             </button>
+          ) : (
+            <div className="relative">
+              <button
+                onClick={() => setIsMenuOpen(!isMenuOpen)}
+                className="flex items-center gap-2 p-1 pl-1.5 pr-2.5 rounded-xl bg-[#1C2541] hover:bg-[#2A3756] border border-[#334155] transition-all cursor-pointer"
+              >
+                <img
+                  src={currentUser.avatar_url || DEFAULT_DLICOM_AVATAR}
+                  alt={currentUser.display_name || 'User'}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = DEFAULT_DLICOM_AVATAR;
+                  }}
+                  className="w-7 h-7 rounded-lg object-cover border border-blue-500/40 shrink-0"
+                />
+                <span className="text-xs font-semibold text-slate-200 hidden md:inline max-w-[90px] truncate">
+                  {currentUser.username ? `@${currentUser.username}` : (currentUser.display_name || 'User')}
+                </span>
+                <ChevronDown className="w-3 h-3 text-slate-400" />
+              </button>
 
-            {isMenuOpen && (
-              <>
-                <div className="fixed inset-0 z-40" onClick={() => setIsMenuOpen(false)} />
-                <div className="absolute right-0 top-full mt-2 w-52 bg-[#1C2541] border border-[#334155] rounded-2xl shadow-2xl z-50 p-2 text-slate-200 backdrop-blur-xl animate-in fade-in duration-150">
-                  
-                  <div
-                    onClick={() => {
-                      onOpenProfile(currentUser);
-                      setIsMenuOpen(false);
-                    }}
-                    className="p-2.5 bg-[#1E293B] rounded-xl hover:bg-[#2A3756] cursor-pointer mb-2"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <p className="text-xs font-bold text-white truncate">
-                        {currentUser.display_name || currentUser.username || 'User'}
+              {isMenuOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setIsMenuOpen(false)} />
+                  <div className="absolute right-0 top-full mt-2 w-52 bg-[#1C2541] border border-[#334155] rounded-2xl shadow-2xl z-50 p-2 text-slate-200 backdrop-blur-xl animate-in fade-in duration-150">
+                    
+                    <div
+                      onClick={() => {
+                        onOpenProfile(currentUser);
+                        setIsMenuOpen(false);
+                      }}
+                      className="p-2.5 bg-[#1E293B] rounded-xl hover:bg-[#2A3756] cursor-pointer mb-2"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <p className="text-xs font-bold text-white truncate">
+                          {currentUser.display_name || currentUser.username || 'User'}
+                        </p>
+                        <VerifiedBadge user={currentUser} size="xs" />
+                      </div>
+                      <p className="text-[11px] text-blue-400 font-mono">
+                        @{currentUser.username || (currentUser.id ? currentUser.id.slice(-6) : 'user')}
                       </p>
-                      <VerifiedBadge user={currentUser} size="xs" />
                     </div>
-                    <p className="text-[11px] text-blue-400 font-mono">
-                      @{currentUser.username || (currentUser.id ? currentUser.id.slice(-6) : 'user')}
-                    </p>
+
+                    <button
+                      onClick={() => {
+                        onOpenProfile(currentUser);
+                        setIsMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:text-white hover:bg-[#1E293B] rounded-lg transition-colors text-left cursor-pointer"
+                    >
+                      <User className="w-3.5 h-3.5 text-blue-400" />
+                      <span>My Profile</span>
+                    </button>
+
+                    {onOpenAccountSwitcher && (
+                      <button
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onOpenAccountSwitcher();
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-xs text-blue-400 hover:text-white hover:bg-blue-950/40 rounded-lg transition-colors text-left cursor-pointer font-medium"
+                      >
+                        <Repeat className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Switch Account</span>
+                      </button>
+                    )}
+
+                    {/* Admin Console (role === 'admin' Exclusive) */}
+                    {isUserAdmin(currentUser) && onOpenAdminPanel && (
+                      <button
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onOpenAdminPanel();
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-xs text-rose-300 hover:text-white bg-rose-950/40 hover:bg-rose-900/60 border border-rose-500/40 rounded-lg transition-colors text-left cursor-pointer font-bold shadow-sm"
+                      >
+                        <Crown className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Admin Dashboard</span>
+                      </button>
+                    )}
+
+                    <button
+                      onClick={() => {
+                        onOpenSettings();
+                        setIsMenuOpen(false);
+                      }}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:text-white hover:bg-[#1E293B] rounded-lg transition-colors text-left cursor-pointer"
+                    >
+                      <Settings className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Settings</span>
+                    </button>
+
+                    <div className="border-t border-[#334155] pt-1 mt-1">
+                      <button
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onSignOut();
+                        }}
+                        className="w-full flex items-center gap-2 px-3 py-2 text-xs text-rose-400 hover:bg-rose-950/30 rounded-lg transition-colors text-left cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>Log Out</span>
+                      </button>
+                    </div>
+
                   </div>
-
-                  <button
-                    onClick={() => {
-                      onOpenProfile(currentUser);
-                      setIsMenuOpen(false);
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:text-white hover:bg-[#1E293B] rounded-lg transition-colors text-left cursor-pointer"
-                  >
-                    <User className="w-3.5 h-3.5 text-blue-400" />
-                    <span>My Profile</span>
-                  </button>
-
-                  {onOpenAccountSwitcher && (
-                    <button
-                      onClick={() => {
-                        setIsMenuOpen(false);
-                        onOpenAccountSwitcher();
-                      }}
-                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-blue-400 hover:text-white hover:bg-blue-950/40 rounded-lg transition-colors text-left cursor-pointer font-medium"
-                    >
-                      <Repeat className="w-3.5 h-3.5 text-blue-400" />
-                      <span>Switch Account</span>
-                    </button>
-                  )}
-
-                  {/* Admin Console (Super Admin Exclusive) */}
-                  {isUserAdmin(currentUser) && onOpenAdminPanel && (
-                    <button
-                      onClick={() => {
-                        setIsMenuOpen(false);
-                        onOpenAdminPanel();
-                      }}
-                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-rose-300 hover:text-white bg-rose-950/40 hover:bg-rose-900/60 border border-rose-500/40 rounded-lg transition-colors text-left cursor-pointer font-bold shadow-sm"
-                    >
-                      <Crown className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Admin Panel</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={() => {
-                      onOpenSettings();
-                      setIsMenuOpen(false);
-                    }}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-300 hover:text-white hover:bg-[#1E293B] rounded-lg transition-colors text-left cursor-pointer"
-                  >
-                    <Settings className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Settings</span>
-                  </button>
-
-                  <div className="border-t border-[#334155] pt-1 mt-1">
-                    <button
-                      onClick={() => {
-                        setIsMenuOpen(false);
-                        onSignOut();
-                      }}
-                      className="w-full flex items-center gap-2 px-3 py-2 text-xs text-rose-400 hover:bg-rose-950/30 rounded-lg transition-colors text-left cursor-pointer"
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>Log Out</span>
-                    </button>
-                  </div>
-
-                </div>
-              </>
-            )}
-          </div>
+                </>
+              )}
+            </div>
+          )}
 
         </div>
       </div>

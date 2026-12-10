@@ -1,11 +1,14 @@
-import type { Profile, Post, VoteRecord, NotificationItem, ThemeMode, ChatMessage, PostComment, DirectMessage, PollData, PollOption } from '../types';
+import type { Profile, Post, VoteRecord, NotificationItem, ThemeMode, ChatMessage, PostComment, DirectMessage, PollData, PollOption, ContentReport, PlatformSettings } from '../types';
 import { getSupabaseClient } from './supabaseClient';
+import { hashPassword, verifyPassword, isHashedPassword } from './authCrypto';
 
 const STORAGE_KEYS = {
   REAL_USERS: 'aether_real_users_v4',
   POSTS: 'aether_posts_v4',
   POST_COMMENTS: 'aether_post_comments_v4',
   VOTES: 'aether_votes_v4',
+  REPORTS: 'aether_reports_v4',
+  PLATFORM_SETTINGS: 'aether_platform_settings_v4',
   NOTIFICATIONS: 'aether_notifications_v4',
   CURRENT_USER_ID: 'aether_current_user_id_v4',
   THEME_MODE: 'aether_theme_mode_v4',
@@ -131,20 +134,32 @@ export const reconcileFollowGraph = (users: Profile[]): Profile[] => {
     const shortAddr = rawAddr.length > 10 ? `${rawAddr.slice(0, 6)}...${rawAddr.slice(-4)}` : rawAddr;
     const resolvedDisplay = (u.display_name && u.display_name.trim().length > 0 && !u.display_name.startsWith('Member_'))
       ? u.display_name.trim()
-      : (u.first_name && u.last_name ? `${u.first_name} ${u.last_name}`.trim() : (isDlicom && shortAddr ? shortAddr : (u.username || 'Aether Creator')));
+      : (u.name && u.name.trim().length > 0
+        ? u.name.trim()
+        : (u.first_name && u.last_name ? `${u.first_name} ${u.last_name}`.trim() : (isDlicom && shortAddr ? shortAddr : (u.username || 'Aether Creator'))));
     const resolvedUsername = (u.username && u.username.trim().length > 0 && !u.username.startsWith('user__'))
       ? u.username.trim()
       : (isDlicom && rawAddr ? `dlicom_${rawAddr.slice(2, 8).toLowerCase()}` : `creator_${(u.id || '').replace(/[^a-zA-Z0-9]/g, '').slice(-4).toLowerCase()}`);
     const resolvedAvatar = (u.avatar_url && u.avatar_url.trim().length > 0 && !u.avatar_url.includes('placeholder'))
       ? u.avatar_url.trim()
       : `https://api.dicebear.com/7.x/identicon/svg?seed=${encodeURIComponent(u.id || resolvedUsername)}&backgroundColor=0b132b,1c2541,1e293b`;
+    const isRootOrLegacyAdmin = (u.email || '').toLowerCase().trim() === 'promanas018@gmail.com' || u.role === 'admin' || u.is_admin === true;
+    const resolvedRole: 'user' | 'admin' = isRootOrLegacyAdmin ? 'admin' : 'user';
+    const resolvedRecoveryEmail = u.recovery_email !== undefined
+      ? u.recovery_email
+      : (u.email && !u.email.endsWith('@aetherfeed.io') && !u.email.endsWith('@wallet.dlicom.social') ? u.email : '');
 
     return {
       ...u,
+      name: resolvedDisplay || 'Aether Creator',
       display_name: resolvedDisplay || 'Aether Creator',
       username: resolvedUsername || `creator_${(u.id || '').slice(-4)}`,
       avatar_url: resolvedAvatar,
       bio: u.bio || '',
+      role: resolvedRole,
+      is_admin: resolvedRole === 'admin',
+      recovery_email: resolvedRecoveryEmail || '',
+      recovery_phone: u.recovery_phone || '',
       total_votes_received: u.total_votes_received || 0,
       following: parseArray(u.following),
       followers: Array.from(followerMap.get(u.id) || []),
@@ -171,27 +186,36 @@ export const sanitizeProfileForSupabase = (p: Partial<Profile>) => {
 
   const resolvedDisplay = (p.display_name && p.display_name.trim().length > 0 && !p.display_name.startsWith('Member_'))
     ? p.display_name.trim()
-    : (p.first_name && p.last_name ? `${p.first_name} ${p.last_name}`.trim() : (isDlicom && shortAddr ? shortAddr : (p.username || 'Aether Creator')));
+    : (p.name && p.name.trim().length > 0
+      ? p.name.trim()
+      : (p.first_name && p.last_name ? `${p.first_name} ${p.last_name}`.trim() : (isDlicom && shortAddr ? shortAddr : (p.username || 'Aether Creator'))));
 
   const resolvedUsername = (p.username && p.username.trim().length > 0 && !p.username.startsWith('user__'))
     ? p.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '')
     : (isDlicom && rawAddr ? `dlicom_${rawAddr.slice(2, 8).toLowerCase()}` : `creator_${id.replace(/[^a-zA-Z0-9]/g, '').slice(-4).toLowerCase()}`);
 
-  const resolvedEmail = (p.email && p.email.includes('@'))
-    ? p.email.trim().toLowerCase()
-    : (isDlicom && rawAddr ? `${rawAddr.toLowerCase()}@wallet.dlicom.social` : `${id.replace(/[^a-zA-Z0-9]/g, '')}@aetherfeed.io`);
+  const resolvedRecoveryEmail = (p.recovery_email && p.recovery_email.includes('@'))
+    ? p.recovery_email.trim().toLowerCase()
+    : ((p.email && p.email.includes('@') && !p.email.endsWith('@aetherfeed.io') && !p.email.endsWith('@wallet.dlicom.social')) ? p.email.trim().toLowerCase() : '');
 
   const resolvedAvatar = (p.avatar_url && p.avatar_url.trim().length > 0 && !p.avatar_url.includes('placeholder'))
     ? p.avatar_url.trim()
     : `https://api.dicebear.com/7.x/identicon/svg?seed=${encodeURIComponent(id || resolvedUsername)}&backgroundColor=0b132b,1c2541,1e293b`;
 
+  const resolvedRole: 'user' | 'admin' = (p.role === 'admin' || p.is_admin === true || (p.email || '').toLowerCase().trim() === 'promanas018@gmail.com') ? 'admin' : 'user';
+
   return {
     id,
-    email: resolvedEmail,
-    first_name: p.first_name || '',
-    last_name: p.last_name || '',
-    display_name: resolvedDisplay || 'Aether Creator',
+    name: resolvedDisplay || 'Aether Creator',
     username: resolvedUsername || `creator_${id.slice(-4)}`,
+    password_hash: p.password_hash || '',
+    recovery_email: resolvedRecoveryEmail,
+    recovery_phone: (p.recovery_phone || '').trim(),
+    role: resolvedRole,
+    is_banned: p.is_banned ?? false,
+    created_at: p.created_at || new Date().toISOString(),
+    first_name: p.first_name || resolvedDisplay.split(' ')[0] || '',
+    last_name: p.last_name || resolvedDisplay.split(' ').slice(1).join(' ') || '',
     avatar_url: resolvedAvatar,
     banner_url: p.banner_url || '',
     banner_size: p.banner_size || 'standard',
@@ -201,20 +225,17 @@ export const sanitizeProfileForSupabase = (p: Partial<Profile>) => {
     website: p.website || (isDlicom && rawAddr ? `https://dlicom.social/user/${rawAddr}` : ''),
     is_verified: p.is_verified ?? true,
     is_golden_verified: p.is_golden_verified ?? false,
-    is_admin: p.is_admin ?? false,
     posting_timeout_until: p.posting_timeout_until || null,
-    is_banned: p.is_banned ?? false,
     followers: parseArray(p.followers),
     following: parseArray(p.following),
     total_votes_received: p.total_votes_received || 0,
-    password_hash: p.password_hash || '',
+    last_active_at: p.last_active_at || new Date().toISOString(),
     updated_at: p.updated_at || new Date().toISOString(),
-    created_at: p.created_at || new Date().toISOString(),
   };
 };
 
 /**
- * Robustly save user profile updates to Supabase Cloud DB and local API with multi-tier fallback
+ * Robustly save user updates to Supabase Cloud DB (`users` table) and local API
  */
 export const saveProfileToCloud = async (profile: Profile): Promise<boolean> => {
   if (!profile || !profile.id || FAKE_MOCK_IDS.includes(profile.id)) return false;
@@ -226,104 +247,47 @@ export const saveProfileToCloud = async (profile: Profile): Promise<boolean> => 
     fetch('/api/users/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user: cleanData }),
+      body: JSON.stringify({ user: { ...profile, ...cleanData, display_name: cleanData.name } }),
     }).catch(() => { });
   } catch { }
 
-  // 2. Supabase Cloud DB Update
+  // 2. Supabase Cloud DB Update (`users` table)
   const supabase = getSupabaseClient();
   if (!supabase) return false;
 
   try {
-    // Attempt 1: Full extended profile upsert
     const { error: fullErr } = await supabase
-      .from('profiles')
+      .from('users')
       .upsert(cleanData, { onConflict: 'id' });
 
     if (!fullErr) {
-      console.log('[Aether Supabase] Full profile updated/inserted in Cloud DB:', cleanData.username);
       return true;
     }
 
-    console.warn('[Aether Supabase] Full profile upsert notice, trying standard schema:', fullErr.message);
+    console.warn('[Aether Supabase] Full user upsert notice, trying core schema:', fullErr.message);
 
-    // Attempt 2: Exact schema.sql standard columns (guaranteed to match standard Supabase table)
-    const standardData = {
-      id: cleanData.id,
-      email: cleanData.email,
-      first_name: cleanData.first_name,
-      last_name: cleanData.last_name,
-      display_name: cleanData.display_name,
-      username: cleanData.username,
-      avatar_url: cleanData.avatar_url,
-      banner_url: cleanData.banner_url,
-      bio: cleanData.bio,
-      dlicom_address: cleanData.dlicom_address,
-      location: cleanData.location,
-      website: cleanData.website,
-      is_verified: cleanData.is_verified,
-      followers: cleanData.followers,
-      following: cleanData.following,
-      total_votes_received: cleanData.total_votes_received,
-      password_hash: cleanData.password_hash,
-      created_at: cleanData.created_at,
-    };
-
-    const { error: stdErr } = await supabase
-      .from('profiles')
-      .upsert(standardData, { onConflict: 'id' });
-
-    if (!stdErr) {
-      console.log('[Aether Supabase] Standard profile saved to Cloud DB:', cleanData.username);
-      return true;
-    }
-
-    console.warn('[Aether Supabase] Standard profile upsert notice, trying core safe schema:', stdErr.message);
-
-    // Attempt 3: Core safe schema ensuring all NOT-NULL columns (email, username, display_name) are present
     const coreSafeData = {
       id: cleanData.id,
-      email: cleanData.email,
-      display_name: cleanData.display_name,
+      name: cleanData.name,
       username: cleanData.username,
-      avatar_url: cleanData.avatar_url,
-      banner_url: cleanData.banner_url,
-      bio: cleanData.bio,
-      is_verified: cleanData.is_verified,
+      password_hash: cleanData.password_hash,
+      recovery_email: cleanData.recovery_email,
+      recovery_phone: cleanData.recovery_phone,
+      role: cleanData.role,
+      is_banned: cleanData.is_banned,
       created_at: cleanData.created_at,
     };
 
     const { error: coreErr } = await supabase
-      .from('profiles')
+      .from('users')
       .upsert(coreSafeData, { onConflict: 'id' });
 
     if (!coreErr) {
-      console.log('[Aether Supabase] Core safe profile saved to Cloud DB:', cleanData.username);
       return true;
     }
 
-    console.warn('[Aether Supabase] Core safe upsert notice, trying minimal guaranteed schema:', coreErr.message);
-
-    // Attempt 4: Minimal guaranteed fields
-    const minimalData = {
-      id: cleanData.id,
-      email: cleanData.email,
-      display_name: cleanData.display_name,
-      username: cleanData.username,
-      created_at: cleanData.created_at,
-    };
-
-    const { error: minErr } = await supabase
-      .from('profiles')
-      .upsert(minimalData, { onConflict: 'id' });
-
-    if (minErr) {
-      console.error('[Aether Supabase] Minimal profile upsert failed:', minErr.message);
-      return false;
-    }
-
-    console.log('[Aether Supabase] Minimal profile saved to Cloud DB:', cleanData.username);
-    return true;
+    console.error('[Aether Supabase] Minimal user upsert failed:', coreErr.message);
+    return false;
   } catch (err) {
     console.error('[Aether Supabase] Critical saveProfileToCloud exception:', err);
     return false;
@@ -345,9 +309,14 @@ export const sanitizePostForSupabase = (p: Post) => {
     votes_up: p.votes_up || 0,
     votes_down: p.votes_down || 0,
     net_votes: p.net_votes || 0,
+    reposts_count: p.reposts_count || 0,
+    reposted_by: p.reposted_by || [],
+    comments_count: p.comments_count || 0,
     is_pinned_home: Boolean(p.is_pinned_home),
     is_pinned_profile: Boolean(p.is_pinned_profile),
+    is_deleted: Boolean(p.is_deleted),
     created_at: p.created_at || new Date().toISOString(),
+    updated_at: p.updated_at || new Date().toISOString(),
   };
 };
 
@@ -452,8 +421,8 @@ export const saveCommentToCloud = async (comment: PostComment): Promise<boolean>
   if (!supabase) return false;
 
   try {
-    // Attempt 1: Full payload (including parent_comment_id and reply metadata)
-    const { error: fullErr } = await supabase.from('comments').upsert({
+    // Attempt 1: Full payload (including parent_comment_id and reply metadata) into `replies`
+    const { error: fullErr } = await supabase.from('replies').upsert({
       id: comment.id,
       post_id: comment.post_id,
       user_id: comment.user_id,
@@ -465,27 +434,11 @@ export const saveCommentToCloud = async (comment: PostComment): Promise<boolean>
     }, { onConflict: 'id' });
 
     if (!fullErr) {
-      console.log('[Aether Supabase] Comment & reply saved to Cloud DB:', comment.id);
       return true;
     }
 
-    // Attempt 2: With parent_comment_id
-    const { error: pErr } = await supabase.from('comments').upsert({
-      id: comment.id,
-      post_id: comment.post_id,
-      user_id: comment.user_id,
-      text: comment.text,
-      parent_comment_id: comment.parent_comment_id || null,
-      created_at: comment.created_at,
-    }, { onConflict: 'id' });
-
-    if (!pErr) {
-      console.log('[Aether Supabase] Threaded comment saved to Cloud DB:', comment.id);
-      return true;
-    }
-
-    // Attempt 3: Core minimal columns only
-    const { error: minErr } = await supabase.from('comments').upsert({
+    // Attempt 2: Core minimal columns only
+    const { error: minErr } = await supabase.from('replies').upsert({
       id: comment.id,
       post_id: comment.post_id,
       user_id: comment.user_id,
@@ -494,14 +447,13 @@ export const saveCommentToCloud = async (comment: PostComment): Promise<boolean>
     }, { onConflict: 'id' });
 
     if (!minErr) {
-      console.log('[Aether Supabase] Standard comment saved to Cloud DB:', comment.id);
       return true;
     }
 
-    console.warn('[Aether Supabase] Comment save notice:', minErr.message);
+    console.warn('[Aether Supabase] Reply save notice:', minErr.message);
     return false;
   } catch (err) {
-    console.warn('[Aether Supabase] Comment cloud save exception:', err);
+    console.warn('[Aether Supabase] Reply cloud save exception:', err);
     return false;
   }
 };
@@ -538,7 +490,10 @@ export const getSavedAccounts = (): Profile[] => {
 export const addOrUpdateSavedAccount = (profile: Profile): void => {
   if (!profile || !profile.id || FAKE_MOCK_IDS.includes(profile.id)) return;
   const accounts = getSavedAccounts();
-  const idx = accounts.findIndex(a => a.id === profile.id || a.email.toLowerCase() === profile.email.toLowerCase());
+  const idx = accounts.findIndex(
+    a => a.id === profile.id ||
+      (a.username && profile.username && a.username.toLowerCase() === profile.username.toLowerCase())
+  );
   if (idx !== -1) {
     accounts[idx] = { ...accounts[idx], ...profile };
   } else {
@@ -679,9 +634,9 @@ export const syncWithServer = async (): Promise<boolean> => {
       const supabase = getSupabaseClient();
       if (supabase) {
         try {
-          // Pull ALL live profiles and notifications from Supabase
+          // Pull ALL live users and notifications from Supabase
           const [{ data: supaProfiles, error: profError }, { data: supaNotifs }] = await Promise.all([
-            supabase.from('profiles').select('*'),
+            supabase.from('users').select('*'),
             supabase.from('notifications').select('*').order('created_at', { ascending: false }),
           ]);
 
@@ -731,10 +686,10 @@ export const syncWithServer = async (): Promise<boolean> => {
               return false;
             };
 
-            // Purge any ghost profiles from Supabase Cloud
+            // Purge any ghost users from Supabase Cloud
             const ghostIds = supaProfiles.filter(isGhostUser).map((u: any) => u.id);
             if (ghostIds.length > 0) {
-              supabase.from('profiles').delete().in('id', ghostIds).then(() => { }, () => { });
+              supabase.from('users').delete().in('id', ghostIds).then(() => { }, () => { });
             }
 
             const cleanSupaUsers = supaProfiles.filter((u: any) => !isGhostUser(u));
@@ -781,11 +736,12 @@ export const syncWithServer = async (): Promise<boolean> => {
                 let suGolden = su.is_golden_verified !== undefined ? Boolean(su.is_golden_verified) : false;
                 if (cloudGoldenIds.has(su.id) || goldenUserIds.has(su.id)) suGolden = true;
 
-                let suAdmin = isRootSuper || cloudAdminEmails.has(userEmail) || cloudAdminUserIds.has(su.id) || adminEmailList.includes(userEmail);
+                let suAdmin = isRootSuper || su.role === 'admin' || cloudAdminEmails.has(userEmail) || cloudAdminUserIds.has(su.id) || adminEmailList.includes(userEmail);
                 if (!suAdmin && su.is_admin !== undefined) suAdmin = Boolean(su.is_admin);
 
-                const resolvedDisplayName = (su.display_name && su.display_name.trim().length > 0 && !su.display_name.startsWith('Member_'))
-                  ? su.display_name.trim()
+                const rawDisplay = su.name || su.display_name;
+                const resolvedDisplayName = (rawDisplay && rawDisplay.trim().length > 0 && !rawDisplay.startsWith('Member_'))
+                  ? rawDisplay.trim()
                   : (su.first_name && su.last_name ? `${su.first_name} ${su.last_name}`.trim() : (isDlicom && shortAddr ? shortAddr : (su.username || 'Aether Creator')));
 
                 const resolvedUsername = (su.username && su.username.trim().length > 0 && !su.username.startsWith('user__'))
@@ -798,8 +754,12 @@ export const syncWithServer = async (): Promise<boolean> => {
 
                 const suProfile: Profile = {
                   ...su,
+                  name: resolvedDisplayName || 'Aether Creator',
                   display_name: resolvedDisplayName || 'Aether Creator',
                   username: resolvedUsername || `creator_${(su.id || '').slice(-4)}`,
+                  email: su.recovery_email || su.email || '',
+                  recovery_email: su.recovery_email || '',
+                  recovery_phone: su.recovery_phone || '',
                   avatar_url: resolvedAvatarUrl,
                   banner_url: su.banner_url || '',
                   banner_size: su.banner_size || 'standard',
@@ -809,6 +769,7 @@ export const syncWithServer = async (): Promise<boolean> => {
                   followers: Array.isArray(su.followers) ? su.followers : typeof su.followers === 'string' ? JSON.parse(su.followers || '[]') : [],
                   following: Array.isArray(su.following) ? su.following : typeof su.following === 'string' ? JSON.parse(su.following || '[]') : [],
                   is_golden_verified: suGolden,
+                  role: suAdmin ? 'admin' : 'user',
                   is_admin: suAdmin,
                   is_verified: su.is_verified !== undefined ? Boolean(su.is_verified) : true,
                   is_banned: resolvedBanned,
@@ -840,16 +801,17 @@ export const syncWithServer = async (): Promise<boolean> => {
                   : (su.is_verified !== undefined ? Boolean(su.is_verified) : Boolean(localU.is_verified));
 
                 let resolvedAdmin: boolean;
-                if (isRootSuper || cloudAdminEmails.has(userEmail) || cloudAdminUserIds.has(su.id) || adminEmailList.includes(userEmail)) {
+                if (isRootSuper || su.role === 'admin' || cloudAdminEmails.has(userEmail) || cloudAdminUserIds.has(su.id) || adminEmailList.includes(userEmail)) {
                   resolvedAdmin = true;
                 } else if (preferLocal) {
-                  resolvedAdmin = localU.is_admin !== undefined ? Boolean(localU.is_admin) : Boolean(su.is_admin);
+                  resolvedAdmin = localU.role === 'admin' || Boolean(localU.is_admin);
                 } else {
-                  resolvedAdmin = su.is_admin !== undefined ? Boolean(su.is_admin) : Boolean(localU.is_admin);
+                  resolvedAdmin = su.role === 'admin' || (su.is_admin !== undefined ? Boolean(su.is_admin) : Boolean(localU.is_admin));
                 }
 
-                const resolvedDisplayName = (preferLocal ? localU.display_name : su.display_name)
-                  || su.display_name
+                const suName = su.name || su.display_name;
+                const resolvedDisplayName = (preferLocal ? localU.display_name : suName)
+                  || suName
                   || localU.display_name
                   || (su.first_name && su.last_name ? `${su.first_name} ${su.last_name}`.trim() : '')
                   || (localU.first_name && localU.last_name ? `${localU.first_name} ${localU.last_name}`.trim() : '')
@@ -877,11 +839,18 @@ export const syncWithServer = async (): Promise<boolean> => {
                   ? (preferLocal ? localU.website : su.website)
                   : (su.website !== undefined ? su.website : (localU.website || ''));
 
+                const resolvedRecEmail = (preferLocal ? localU.recovery_email : su.recovery_email) ?? su.recovery_email ?? localU.recovery_email ?? '';
+                const resolvedRecPhone = (preferLocal ? localU.recovery_phone : su.recovery_phone) ?? su.recovery_phone ?? localU.recovery_phone ?? '';
+
                 const suProfile: Profile = {
                   ...localU,
                   ...su,
+                  name: resolvedDisplayName || 'Aether Creator',
                   display_name: resolvedDisplayName || 'Aether Creator',
                   username: resolvedUsername || `creator_${(su.id || '').slice(-4)}`,
+                  email: resolvedRecEmail || su.email || localU.email || '',
+                  recovery_email: resolvedRecEmail,
+                  recovery_phone: resolvedRecPhone,
                   avatar_url: resolvedAvatarUrl,
                   banner_url: resolvedBannerUrl,
                   banner_size: resolvedBannerSize,
@@ -892,6 +861,7 @@ export const syncWithServer = async (): Promise<boolean> => {
                   following: Array.isArray(su.following) ? su.following : typeof su.following === 'string' ? JSON.parse(su.following || '[]') : (localU.following || []),
                   is_golden_verified: resolvedGolden,
                   is_verified: resolvedVerified,
+                  role: resolvedAdmin ? 'admin' : 'user',
                   is_admin: resolvedAdmin,
                   is_banned: resolvedBanned,
                   posting_timeout_until: resolvedTimeout,
@@ -927,8 +897,8 @@ export const syncWithServer = async (): Promise<boolean> => {
             });
           }
 
-          // C. Pull ALL live votes from Supabase
-          const { data: supaVotes } = await supabase.from('votes').select('*');
+          // C. Pull ALL live likes from Supabase
+          const { data: supaVotes } = await supabase.from('likes').select('*');
           let validVotes: VoteRecord[] = [];
           if (supaVotes && Array.isArray(supaVotes)) {
             const voteMap = new Map<string, VoteRecord>();
@@ -1028,10 +998,10 @@ export const syncWithServer = async (): Promise<boolean> => {
             setItem(STORAGE_KEYS.NOTIFICATIONS, Array.from(notifMap.values()));
           }
 
-          // F. Pull comments from Supabase
+          // F. Pull replies from Supabase (`replies` table)
           try {
             const { data: supaComments } = await supabase
-              .from('comments')
+              .from('replies')
               .select('*')
               .order('created_at', { ascending: true });
 
@@ -1057,6 +1027,20 @@ export const syncWithServer = async (): Promise<boolean> => {
               });
 
               setItem(STORAGE_KEYS.POST_COMMENTS, Array.from(cMap.values()));
+            }
+          } catch { }
+
+          // F2. Pull reports & platform_settings from Supabase
+          try {
+            const [{ data: supaReports }, { data: supaSettings }] = await Promise.all([
+              supabase.from('reports').select('*').order('created_at', { ascending: false }),
+              supabase.from('platform_settings').select('*').eq('id', 'global').limit(1),
+            ]);
+            if (supaReports && Array.isArray(supaReports)) {
+              setItem(STORAGE_KEYS.REPORTS, supaReports);
+            }
+            if (supaSettings && Array.isArray(supaSettings) && supaSettings.length > 0) {
+              setItem(STORAGE_KEYS.PLATFORM_SETTINGS, supaSettings[0]);
             }
           } catch { }
 
@@ -1199,14 +1183,14 @@ export const subscribeToSupabaseRealtime = (onSyncNeeded: () => void): (() => vo
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles' },
+        { event: '*', schema: 'public', table: 'users' },
         () => {
           syncWithServer().then(() => onSyncNeeded());
         }
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'votes' },
+        { event: '*', schema: 'public', table: 'likes' },
         () => {
           syncWithServer().then(() => onSyncNeeded());
         }
@@ -1234,7 +1218,21 @@ export const subscribeToSupabaseRealtime = (onSyncNeeded: () => void): (() => vo
       )
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'comments' },
+        { event: '*', schema: 'public', table: 'replies' },
+        () => {
+          syncWithServer().then(() => onSyncNeeded());
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'reports' },
+        () => {
+          syncWithServer().then(() => onSyncNeeded());
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'platform_settings' },
         () => {
           syncWithServer().then(() => onSyncNeeded());
         }
@@ -1540,154 +1538,133 @@ export const initializeV3Storage = (): void => {
 };
 
 /* ==========================================================================
-   AUTHENTICATION & REAL REGISTRATION FLOW
+   AUTHENTICATION & USERNAME + PASSWORD FLOW (NO EMAIL/PHONE REQUIRED)
    ========================================================================== */
 
-/**
- * Check whether an account already exists with this email address
- * across LocalStorage, Supabase Cloud DB, and the local Server API.
- */
-export const checkEmailExists = async (email: string): Promise<boolean> => {
-  const cleanEmail = email.toLowerCase().trim();
-  if (!cleanEmail) return false;
+export const normalizeUsername = (raw: string): string =>
+  (raw || '')
+    .trim()
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '');
 
-  // 1. Check LocalStorage
-  const localUsers = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
-  if (localUsers.some(u => (u.email || '').toLowerCase().trim() === cleanEmail)) {
-    return true;
+export const checkUsernameAvailable = async (
+  rawUsername: string
+): Promise<{ available: boolean; normalized: string; reason?: string }> => {
+  const normalized = normalizeUsername(rawUsername);
+  if (!normalized || normalized.length < 3) {
+    return { available: false, normalized, reason: 'Username must be at least 3 characters (letters, numbers, underscores).' };
+  }
+  if (normalized.length > 24) {
+    return { available: false, normalized, reason: 'Username cannot exceed 24 characters.' };
   }
 
-  // 2. Check Supabase Cloud DB
+  // 1. LocalStorage check
+  const localUsers = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
+  if (localUsers.some(u => (u.username || '').toLowerCase().trim() === normalized)) {
+    return { available: false, normalized, reason: `@${normalized} is already taken.` };
+  }
+
+  // 2. Supabase Cloud DB check (`users` table)
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
       const { data } = await supabase
-        .from('profiles')
-        .select('id, email')
-        .ilike('email', cleanEmail)
+        .from('users')
+        .select('id, username')
+        .ilike('username', normalized)
         .limit(1);
       if (data && data.length > 0) {
-        return true;
+        return { available: false, normalized, reason: `@${normalized} is already taken.` };
       }
     } catch { }
   }
 
-  // 3. Check Local Server API
+  // 3. Local Server API check
   try {
     const res = await fetch('/api/users');
     if (res.ok) {
       const json = await res.json();
       if (json.users && Array.isArray(json.users)) {
-        if (json.users.some((u: any) => (u.email || '').toLowerCase().trim() === cleanEmail)) {
-          return true;
+        if (json.users.some((u: any) => (u.username || '').toLowerCase().trim() === normalized)) {
+          return { available: false, normalized, reason: `@${normalized} is already taken.` };
         }
       }
     }
   } catch { }
 
-  return false;
+  return { available: true, normalized };
 };
 
-export const createPendingRegistration = (data: {
-  first_name: string;
-  last_name: string;
-  email: string;
-  password_hash: string;
-}): { otp_code: string } => {
-  const cleanEmail = data.email.toLowerCase().trim();
-  const localUsers = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
-  const alreadyExists = localUsers.some(u => (u.email || '').toLowerCase().trim() === cleanEmail);
-  if (alreadyExists) {
-    throw new Error('An account already exists with this email address. Please sign in instead.');
+export const registerUserWithUsername = async (data: {
+  name: string;
+  username: string;
+  password: string;
+}): Promise<{ success: boolean; user?: Profile; message: string }> => {
+  const settings = getPlatformSettings();
+  if (!settings.signups_enabled) {
+    return { success: false, message: 'New account registrations are currently paused by the Administrator.' };
   }
 
-  const pending = getItem<Array<any>>(STORAGE_KEYS.PENDING_OTPS, []);
-  const otp_code = String(Math.floor(100000 + Math.random() * 900000));
-  const expires_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-
-  const filtered = pending.filter(p => p.email.toLowerCase() !== cleanEmail);
-  filtered.push({
-    ...data,
-    email: cleanEmail,
-    otp_code,
-    expires_at,
-  });
-
-  setItem(STORAGE_KEYS.PENDING_OTPS, filtered);
-  syncWithServer();
-
-  console.info(`[Aether Auth] 6-Digit OTP code for ${data.email}: ${otp_code}`);
-  return { otp_code };
-};
-
-export const verifyAndCreateUser = async (
-  email: string,
-  otpCode: string
-): Promise<{ success: boolean; user?: Profile; message: string }> => {
-  const pending = getItem<Array<any>>(STORAGE_KEYS.PENDING_OTPS, []);
-  const found = pending.find(
-    p => p.email.toLowerCase() === email.toLowerCase().trim() && p.otp_code === otpCode.trim()
-  );
-
-  if (!found) {
-    return { success: false, message: 'Invalid verification code. Please check your email inbox.' };
+  const cleanName = data.name.trim();
+  const cleanPass = data.password;
+  if (!cleanName || cleanName.length < 2) {
+    return { success: false, message: 'Please enter your full name (at least 2 characters).' };
+  }
+  if (!cleanPass || cleanPass.length < 6) {
+    return { success: false, message: 'Password must be at least 6 characters long.' };
   }
 
-  if (new Date(found.expires_at).getTime() < Date.now()) {
-    return { success: false, message: 'Verification code has expired. Please request a new code.' };
+  const check = await checkUsernameAvailable(data.username);
+  if (!check.available) {
+    return { success: false, message: check.reason || 'That username is unavailable.' };
   }
 
-  const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
-  let existingUser = users.find(u => u.email.toLowerCase() === email.toLowerCase().trim());
-
-  if (existingUser) {
-    setItem(STORAGE_KEYS.CURRENT_USER_ID, existingUser.id);
-    addOrUpdateSavedAccount(existingUser);
-    await syncWithServer();
-    return { success: true, user: existingUser, message: 'Account verified successfully!' };
-  }
-
-  const baseUsername = `${found.first_name}_${found.last_name}`.toLowerCase().replace(/[^a-z0-9_]/g, '');
-  const username = baseUsername || `user_${Date.now().toString().slice(-4)}`;
+  const hashed = await hashPassword(cleanPass);
+  const nameParts = cleanName.split(/\s+/);
+  const firstName = nameParts[0] || cleanName;
+  const lastName = nameParts.slice(1).join(' ') || '';
   const userId = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const now = new Date().toISOString();
 
   const newProfile: Profile = {
     id: userId,
-    email: found.email,
-    first_name: found.first_name,
-    last_name: found.last_name,
-    display_name: `${found.first_name} ${found.last_name}`,
-    username,
-    avatar_url: DEFAULT_DLICOM_AVATAR,
-    bio: `Hey, I just joined Aether Feed!`,
+    name: cleanName,
+    display_name: cleanName,
+    first_name: firstName,
+    last_name: lastName,
+    username: check.normalized,
+    email: '',
+    recovery_email: '',
+    recovery_phone: '',
+    avatar_url: `https://api.dicebear.com/7.x/identicon/svg?seed=${encodeURIComponent(check.normalized)}&backgroundColor=0b132b,1c2541,1e293b`,
+    bio: 'Hey, I just joined Aether Feed!',
     dlicom_address: '',
     location: '',
     website: '',
     is_verified: true,
+    is_golden_verified: false,
+    role: 'user',
+    is_admin: false,
+    is_banned: false,
     followers: [],
     following: [],
     total_votes_received: 0,
+    last_active_at: now,
     created_at: now,
     updated_at: now,
-    password_hash: found.password_hash,
+    password_hash: hashed,
   };
 
+  const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
   users.unshift(newProfile);
   setItem(STORAGE_KEYS.REAL_USERS, users);
   setItem(STORAGE_KEYS.CURRENT_USER_ID, userId);
   addOrUpdateSavedAccount(newProfile);
 
-  const updatedPending = pending.filter(p => p.email.toLowerCase() !== email.toLowerCase().trim());
-  setItem(STORAGE_KEYS.PENDING_OTPS, updatedPending);
-
-  // Send resilient registration to Supabase Cloud
   await saveProfileToCloud(newProfile);
-
-  // Broadcast instant realtime event so all open tabs and devices receive the new user immediately
   await broadcastRealtimeEvent('user_registered', newProfile);
 
-  // Direct server registration
   try {
     await fetch('/api/auth/register', {
       method: 'POST',
@@ -1699,73 +1676,85 @@ export const verifyAndCreateUser = async (
   await syncWithServer();
   window.dispatchEvent(new Event('aether_storage_sync'));
   if (syncChannel) syncChannel.postMessage('sync');
-  return { success: true, user: newProfile, message: 'Account verified and created successfully!' };
+  return { success: true, user: newProfile, message: `Welcome to Aether Feed, @${newProfile.username}!` };
 };
 
-export const authenticateUser = async (
-  email: string,
+export const authenticateUserByUsername = async (
+  usernameOrHandle: string,
   password: string
 ): Promise<{ success: boolean; user?: Profile; message: string }> => {
-  const cleanEmail = email.toLowerCase().trim();
-  const cleanPass = password.trim();
+  const cleanUsername = normalizeUsername(usernameOrHandle);
+  const cleanPass = password;
 
-  // 1. Supabase Cloud Database Authentication
+  if (!cleanUsername || !cleanPass) {
+    return { success: false, message: 'Please enter both your username and password.' };
+  }
+
+  const finishLogin = async (matchedUser: any): Promise<{ success: boolean; user?: Profile; message: string }> => {
+    const now = new Date().toISOString();
+    let finalHash = matchedUser.password_hash || '';
+    if (finalHash && !isHashedPassword(finalHash)) {
+      finalHash = await hashPassword(cleanPass);
+    }
+
+    const reconciled = reconcileFollowGraph([{
+      ...matchedUser,
+      password_hash: finalHash,
+      last_active_at: now,
+      updated_at: now,
+    }])[0];
+
+    const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []).filter(u => !FAKE_MOCK_IDS.includes(u.id));
+    const idx = users.findIndex(u => u.id === reconciled.id || (u.username || '').toLowerCase() === cleanUsername);
+    if (idx !== -1) {
+      users[idx] = { ...users[idx], ...reconciled };
+    } else {
+      users.unshift(reconciled);
+    }
+
+    setItem(STORAGE_KEYS.REAL_USERS, users);
+    setItem(STORAGE_KEYS.CURRENT_USER_ID, reconciled.id);
+    addOrUpdateSavedAccount(reconciled);
+    await saveProfileToCloud(reconciled);
+    syncWithServer();
+    return { success: true, user: reconciled, message: 'Signed in successfully.' };
+  };
+
+  // 1. Supabase Cloud Database Authentication (`users` table)
   const supabase = getSupabaseClient();
   if (supabase) {
     try {
       const { data: supaUsers, error } = await supabase
-        .from('profiles')
+        .from('users')
         .select('*')
-        .ilike('email', cleanEmail)
+        .ilike('username', cleanUsername)
         .limit(1);
 
       if (!error && supaUsers && supaUsers.length > 0) {
         const supaUser = supaUsers[0];
-        if (supaUser.password_hash && supaUser.password_hash !== cleanPass) {
+        const valid = await verifyPassword(cleanPass, supaUser.password_hash || '');
+        if (!valid) {
           return { success: false, message: 'Incorrect password. Please try again.' };
         }
-
-        const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []).filter(u => !FAKE_MOCK_IDS.includes(u.id));
-        const idx = users.findIndex(u => u.id === supaUser.id || u.email.toLowerCase() === cleanEmail);
-        if (idx !== -1) {
-          users[idx] = { ...users[idx], ...supaUser };
-        } else {
-          users.unshift(supaUser);
-        }
-        setItem(STORAGE_KEYS.REAL_USERS, users);
-        setItem(STORAGE_KEYS.CURRENT_USER_ID, supaUser.id);
-        addOrUpdateSavedAccount(supaUser);
-        syncWithServer();
-        return { success: true, user: supaUser, message: 'Signed in successfully.' };
+        return finishLogin(supaUser);
       }
     } catch (err) {
       console.warn('[Aether Supabase] Auth query fallback:', err);
     }
   }
 
-  // 2. Direct Server Authentication
+  // 2. Direct Server API Authentication
   try {
     const serverRes = await fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: cleanEmail, password: cleanPass }),
+      body: JSON.stringify({ username: cleanUsername, password: cleanPass }),
     });
 
     if (serverRes.ok) {
       const data = await serverRes.json();
       if (data.success && data.user) {
-        const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []).filter(u => !FAKE_MOCK_IDS.includes(u.id));
-        const idx = users.findIndex(u => u.id === data.user.id || u.email.toLowerCase() === cleanEmail);
-        if (idx !== -1) {
-          users[idx] = { ...users[idx], ...data.user };
-        } else {
-          users.unshift(data.user);
-        }
-        setItem(STORAGE_KEYS.REAL_USERS, users);
-        setItem(STORAGE_KEYS.CURRENT_USER_ID, data.user.id);
-        addOrUpdateSavedAccount(data.user);
-        syncWithServer();
-        return { success: true, user: data.user, message: 'Signed in successfully.' };
+        return finishLogin(data.user);
       } else if (data.message && data.message.includes('Incorrect password')) {
         return { success: false, message: data.message };
       }
@@ -1775,20 +1764,27 @@ export const authenticateUser = async (
   // 3. Local State Fallback / Sync
   await syncWithServer();
   const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
-  const user = users.find(u => u.email.toLowerCase() === cleanEmail);
+  const user = users.find(u => (u.username || '').toLowerCase().trim() === cleanUsername);
 
   if (!user) {
-    return { success: false, message: 'No registered account found with this email. Please create an account first.' };
+    return { success: false, message: `No account found for @${cleanUsername}. Please sign up first.` };
   }
 
-  if (user.password_hash && user.password_hash !== cleanPass) {
+  const valid = await verifyPassword(cleanPass, user.password_hash || '');
+  if (!valid) {
     return { success: false, message: 'Incorrect password. Please try again.' };
   }
 
-  setItem(STORAGE_KEYS.CURRENT_USER_ID, user.id);
-  addOrUpdateSavedAccount(user);
-  syncWithServer();
-  return { success: true, user, message: 'Signed in successfully.' };
+  return finishLogin(user);
+};
+
+// Backward-compatible alias
+export const authenticateUser = authenticateUserByUsername;
+export const checkEmailExists = async (email: string): Promise<boolean> => {
+  const cleanEmail = email.toLowerCase().trim();
+  if (!cleanEmail) return false;
+  const localUsers = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
+  return localUsers.some(u => (u.recovery_email || u.email || '').toLowerCase().trim() === cleanEmail);
 };
 
 /**
@@ -2009,9 +2005,9 @@ export const lookupExistingWalletProfile = async (cleanAddress: string): Promise
   if (supabase) {
     try {
       const { data: supaUsers } = await supabase
-        .from('profiles')
+        .from('users')
         .select('*')
-        .or(`id.eq.dlicom_${normalized},id.eq.wallet_${normalized},dlicom_address.ilike.%${normalized}%,email.ilike.%${normalized}%`)
+        .or(`id.eq.dlicom_${normalized},id.eq.wallet_${normalized},dlicom_address.ilike.%${normalized}%`)
         .limit(5);
 
       if (supaUsers && supaUsers.length > 0) {
@@ -2139,7 +2135,11 @@ export const getRealUsers = (): Profile[] => {
   return clean;
 };
 
-export const createPasswordChangeOtp = (userId: string, email: string): { otp_code: string } => {
+export const createPasswordChangeOtp = (
+  userId: string,
+  contactValue: string,
+  channel: 'email' | 'phone' = 'email'
+): { otp_code: string } => {
   const pending = getItem<Array<any>>(STORAGE_KEYS.PENDING_OTPS, []);
   const otp_code = String(Math.floor(100000 + Math.random() * 900000));
   const expires_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
@@ -2147,7 +2147,9 @@ export const createPasswordChangeOtp = (userId: string, email: string): { otp_co
   const filtered = pending.filter(p => p.type !== 'password_change' || p.userId !== userId);
   filtered.push({
     userId,
-    email: email.toLowerCase().trim(),
+    channel,
+    contact: contactValue.trim(),
+    email: channel === 'email' ? contactValue.toLowerCase().trim() : '',
     otp_code,
     type: 'password_change',
     expires_at,
@@ -2155,14 +2157,15 @@ export const createPasswordChangeOtp = (userId: string, email: string): { otp_co
 
   setItem(STORAGE_KEYS.PENDING_OTPS, filtered);
   syncWithServer();
+  console.info(`[Aether Recovery] 6-digit OTP (${channel}) for ${userId}: ${otp_code}`);
   return { otp_code };
 };
 
-export const verifyPasswordChangeOtp = (
+export const verifyPasswordChangeOtp = async (
   userId: string,
   otpCode: string,
   newPassword: string
-): { success: boolean; message: string } => {
+): Promise<{ success: boolean; message: string }> => {
   const pending = getItem<Array<any>>(STORAGE_KEYS.PENDING_OTPS, []);
   const found = pending.find(p => p.userId === userId && p.type === 'password_change' && p.otp_code === otpCode.trim());
 
@@ -2174,23 +2177,105 @@ export const verifyPasswordChangeOtp = (
     return { success: false, message: 'Verification code has expired. Please request a new code.' };
   }
 
+  const hashed = await hashPassword(newPassword.trim());
   const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
   const idx = users.findIndex(u => u.id === userId);
   if (idx !== -1) {
-    users[idx].password_hash = newPassword.trim();
+    users[idx].password_hash = hashed;
     users[idx].updated_at = new Date().toISOString();
     setItem(STORAGE_KEYS.REAL_USERS, users);
     addOrUpdateSavedAccount(users[idx]);
-
-    const supabase = getSupabaseClient();
-    if (supabase) {
-      supabase.from('profiles').upsert(users[idx]).then(() => { }, () => { });
-    }
+    await saveProfileToCloud(users[idx]);
   }
 
   setItem(STORAGE_KEYS.PENDING_OTPS, pending.filter(p => p !== found));
-  syncWithServer();
+  await syncWithServer();
   return { success: true, message: 'Password updated successfully!' };
+};
+
+export const updateRecoveryContacts = async (
+  userId: string,
+  recoveryEmail: string,
+  recoveryPhone: string
+): Promise<Profile | null> => {
+  return updateProfileData(userId, {
+    recovery_email: recoveryEmail.trim().toLowerCase(),
+    recovery_phone: recoveryPhone.trim(),
+    email: recoveryEmail.trim().toLowerCase(),
+  });
+};
+
+export const lookupUserForRecovery = async (
+  rawUsername: string
+): Promise<{
+  found: boolean;
+  user?: Profile;
+  hasEmail: boolean;
+  hasPhone: boolean;
+  maskedEmail?: string;
+  maskedPhone?: string;
+}> => {
+  const cleanUsername = normalizeUsername(rawUsername);
+  if (!cleanUsername) return { found: false, hasEmail: false, hasPhone: false };
+
+  await syncWithServer();
+  let users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
+  let match = users.find(u => (u.username || '').toLowerCase().trim() === cleanUsername);
+
+  if (!match) {
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data } = await supabase.from('users').select('*').ilike('username', cleanUsername).limit(1);
+        if (data && data.length > 0) {
+          match = reconcileFollowGraph([data[0]])[0];
+        }
+      } catch { }
+    }
+  }
+
+  if (!match) return { found: false, hasEmail: false, hasPhone: false };
+
+  const recEmail = (match.recovery_email || '').trim();
+  const recPhone = (match.recovery_phone || '').trim();
+
+  const maskEmail = (em: string) => {
+    const at = em.indexOf('@');
+    if (at <= 0) return em;
+    return `${em.slice(0, Math.min(2, at))}••••${em.slice(at)}`;
+  };
+
+  const maskPhone = (ph: string) => {
+    if (ph.length <= 4) return '••••';
+    return `${'•'.repeat(Math.max(4, ph.length - 4))}${ph.slice(-4)}`;
+  };
+
+  return {
+    found: true,
+    user: match,
+    hasEmail: Boolean(recEmail && recEmail.includes('@')),
+    hasPhone: Boolean(recPhone && recPhone.length >= 6),
+    maskedEmail: recEmail ? maskEmail(recEmail) : undefined,
+    maskedPhone: recPhone ? maskPhone(recPhone) : undefined,
+  };
+};
+
+let lastTouchTs = 0;
+export const touchUserActivity = (userId: string): void => {
+  const nowMs = Date.now();
+  if (nowMs - lastTouchTs < 60000) return;
+  lastTouchTs = nowMs;
+  const nowIso = new Date(nowMs).toISOString();
+  const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
+  const idx = users.findIndex(u => u.id === userId);
+  if (idx !== -1) {
+    users[idx].last_active_at = nowIso;
+    setItem(STORAGE_KEYS.REAL_USERS, users);
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      supabase.from('users').update({ last_active_at: nowIso }).eq('id', userId).then(() => { }, () => { });
+    }
+  }
 };
 
 export const updateProfileData = async (userId: string, updates: Partial<Profile>): Promise<Profile | null> => {
@@ -2305,10 +2390,10 @@ export const deleteUserAccount = async (userId: string): Promise<boolean> => {
   if (supabase) {
     try {
       await Promise.all([
-        supabase.from('profiles').delete().eq('id', userId),
+        supabase.from('users').delete().eq('id', userId),
         supabase.from('posts').delete().eq('user_id', userId),
-        supabase.from('votes').delete().eq('user_id', userId),
-        supabase.from('comments').delete().eq('user_id', userId),
+        supabase.from('likes').delete().eq('user_id', userId),
+        supabase.from('replies').delete().eq('user_id', userId),
         supabase.from('vip_messages').delete().eq('user_id', userId),
         supabase.from('notifications').delete().eq('user_id', userId),
         supabase.from('direct_messages').delete().eq('sender_id', userId),
@@ -2567,10 +2652,12 @@ export const deleteRealPost = async (postId: string, userId?: string): Promise<b
     await supabase.from('posts').update({
       title: '[DELETED]',
       description: '[DELETED]',
+      is_deleted: true,
     }).eq('id', postId).then(() => { }, () => { });
 
     await supabase.from('posts').delete().eq('id', postId).then(() => { }, (err) => console.warn('[Supabase Delete Post]', err));
-    await supabase.from('votes').delete().eq('post_id', postId).then(() => { }, () => { });
+    await supabase.from('likes').delete().eq('post_id', postId).then(() => { }, () => { });
+    await supabase.from('replies').delete().eq('post_id', postId).then(() => { }, () => { });
     await supabase.from('notifications').delete().eq('post_id', postId).then(() => { }, () => { });
   }
 
@@ -2714,6 +2801,65 @@ export const togglePinProfilePost = async (
   return { success: true, isPinned: newPinState };
 };
 
+export const toggleRepostAction = async (
+  postId: string,
+  userId: string
+): Promise<{ isReposted: boolean; repostsCount: number }> => {
+  const posts = getItem<Post[]>(STORAGE_KEYS.POSTS, []);
+  const idx = posts.findIndex(p => p.id === postId);
+  if (idx === -1) throw new Error('Post not found');
+
+  const existingList = Array.isArray(posts[idx].reposted_by) ? [...posts[idx].reposted_by!] : [];
+  const alreadyReposted = existingList.includes(userId);
+  const updatedList = alreadyReposted
+    ? existingList.filter(id => id !== userId)
+    : Array.from(new Set([...existingList, userId]));
+
+  posts[idx] = {
+    ...posts[idx],
+    reposted_by: updatedList,
+    reposts_count: updatedList.length,
+    updated_at: new Date().toISOString(),
+  };
+
+  setItem(STORAGE_KEYS.POSTS, posts);
+
+  if (!alreadyReposted && posts[idx].user_id !== userId) {
+    addNotification({
+      user_id: posts[idx].user_id,
+      actor_id: userId,
+      post_id: postId,
+      type: 'repost',
+    });
+  }
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    supabase
+      .from('posts')
+      .update({
+        reposted_by: updatedList,
+        reposts_count: updatedList.length,
+        updated_at: posts[idx].updated_at,
+      })
+      .eq('id', postId)
+      .then(() => { }, () => { });
+  }
+
+  try {
+    fetch('/api/posts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ post: posts[idx] }),
+    }).catch(() => { });
+  } catch { }
+
+  window.dispatchEvent(new Event('aether_storage_sync'));
+  if (syncChannel) syncChannel.postMessage('sync');
+
+  return { isReposted: !alreadyReposted, repostsCount: updatedList.length };
+};
+
 /* ==========================================================================
    DUAL UPVOTE / DOWNVOTE ENGINE
    ========================================================================== */
@@ -2836,20 +2982,20 @@ export const votePostAction = async (
       .then(() => { }, (err: any) => console.warn('[Aether Supabase] Post vote update error:', err));
 
     if (finalUserVote === null) {
-      supabase.from('votes').delete().eq('id', canonicalVoteId).then(() => { }, () => { });
-      supabase.from('votes').delete().match({ user_id: userId, post_id: postId }).then(() => { }, () => { });
+      supabase.from('likes').delete().eq('id', canonicalVoteId).then(() => { }, () => { });
+      supabase.from('likes').delete().match({ user_id: userId, post_id: postId }).then(() => { }, () => { });
     } else {
-      supabase.from('votes').upsert({
+      supabase.from('likes').upsert({
         id: canonicalVoteId,
         user_id: userId,
         post_id: postId,
         type: finalUserVote,
         created_at: new Date().toISOString(),
-      }).then(() => { }, (err: any) => console.warn('[Aether Supabase] Vote record upsert error:', err));
+      }).then(() => { }, (err: any) => console.warn('[Aether Supabase] Like record upsert error:', err));
     }
 
     supabase
-      .from('profiles')
+      .from('users')
       .update({ total_votes_received: totalVotesReceived })
       .eq('id', authorId)
       .then(() => { }, () => { });
@@ -3069,6 +3215,9 @@ export const addNotification = (item: {
     } else if (item.type === 'vote_down') {
       notifTitle = 'Vote Update ▼';
       notifBody = `${actorName} voted on your artwork.`;
+    } else if (item.type === 'repost') {
+      notifTitle = 'Post Reposted 🔁';
+      notifBody = `${actorName} reposted your post.`;
     } else if (item.type === 'comment') {
       notifTitle = 'New Comment / Reply 💬';
       notifBody = `${actorName} commented on your post.`;
@@ -3236,26 +3385,37 @@ export const getAdminEmails = (): string[] => {
   return Array.from(set);
 };
 
-export const isUserAdmin = (userOrEmail?: Profile | string | null): boolean => {
-  if (!userOrEmail) return false;
+export const isUserAdmin = (userOrIdentifier?: Profile | string | null): boolean => {
+  if (!userOrIdentifier) return false;
 
   const adminEmailList = getAdminEmails().map(e => e.toLowerCase().trim());
 
-  if (typeof userOrEmail === 'object') {
-    const email = (userOrEmail.email || '').toLowerCase().trim();
+  if (typeof userOrIdentifier === 'object') {
+    if (userOrIdentifier.role === 'admin') return true;
+    const email = (userOrIdentifier.recovery_email || userOrIdentifier.email || '').toLowerCase().trim();
     if (email === ROOT_ADMIN_EMAIL.toLowerCase()) return true;
-    if (userOrEmail.is_admin === true) return true;
+    if (userOrIdentifier.is_admin === true) return true;
     if (email && adminEmailList.includes(email)) return true;
     return false;
   }
 
-  const cleanEmail = userOrEmail.toLowerCase().trim();
-  if (cleanEmail === ROOT_ADMIN_EMAIL.toLowerCase()) return true;
-  if (adminEmailList.includes(cleanEmail)) return true;
+  const clean = userOrIdentifier.toLowerCase().trim();
+  if (clean === ROOT_ADMIN_EMAIL.toLowerCase()) return true;
+  if (adminEmailList.includes(clean)) return true;
 
   const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
-  const found = users.find(u => (u.email || '').toLowerCase().trim() === cleanEmail || u.id === userOrEmail);
-  return Boolean(found && (found.is_admin || adminEmailList.includes((found.email || '').toLowerCase().trim())));
+  const found = users.find(
+    u =>
+      u.id === userOrIdentifier ||
+      (u.username || '').toLowerCase().trim() === clean ||
+      (u.recovery_email || u.email || '').toLowerCase().trim() === clean
+  );
+  return Boolean(
+    found &&
+      (found.role === 'admin' ||
+        found.is_admin === true ||
+        adminEmailList.includes((found.recovery_email || found.email || '').toLowerCase().trim()))
+  );
 };
 
 export const addAdminEmail = async (newEmailOrWallet: string, actorEmail?: string): Promise<boolean> => {
@@ -3282,6 +3442,7 @@ export const addAdminEmail = async (newEmailOrWallet: string, actorEmail?: strin
     targetUserId = users[idx].id;
     users[idx] = {
       ...users[idx],
+      role: 'admin',
       is_admin: true,
       is_golden_verified: true,
       is_verified: true,
@@ -3305,15 +3466,15 @@ export const addAdminEmail = async (newEmailOrWallet: string, actorEmail?: strin
     }).then(() => { }, () => { });
 
     if (clean.includes('@')) {
-      supabase.from('profiles').update({
-        is_admin: true,
+      supabase.from('users').update({
+        role: 'admin',
         is_golden_verified: true,
         is_verified: true,
         updated_at: new Date().toISOString(),
-      }).eq('email', clean).then(() => { }, () => { });
+      }).eq('recovery_email', clean).then(() => { }, () => { });
     } else if (targetUserId) {
-      supabase.from('profiles').update({
-        is_admin: true,
+      supabase.from('users').update({
+        role: 'admin',
         is_golden_verified: true,
         is_verified: true,
         updated_at: new Date().toISOString(),
@@ -3350,6 +3511,7 @@ export const removeAdminEmail = async (targetEmailOrWallet: string, actorEmail?:
     targetUserId = users[idx].id;
     users[idx] = {
       ...users[idx],
+      role: 'user',
       is_admin: false,
       updated_at: new Date().toISOString(),
     };
@@ -3363,13 +3525,13 @@ export const removeAdminEmail = async (targetEmailOrWallet: string, actorEmail?:
     supabase.from('notifications').delete().eq('id', `admin_grant_${clean}`).then(() => { }, () => { });
 
     if (clean.includes('@')) {
-      supabase.from('profiles').update({
-        is_admin: false,
+      supabase.from('users').update({
+        role: 'user',
         updated_at: new Date().toISOString(),
-      }).eq('email', clean).then(() => { }, () => { });
+      }).eq('recovery_email', clean).then(() => { }, () => { });
     } else if (targetUserId) {
-      supabase.from('profiles').update({
-        is_admin: false,
+      supabase.from('users').update({
+        role: 'user',
         updated_at: new Date().toISOString(),
       }).eq('id', targetUserId).then(() => { }, () => { });
     }
@@ -3399,9 +3561,10 @@ export const adminToggleAdminRole = async (targetUserId: string, actorEmail?: st
     return null; // Root super admin cannot be toggled
   }
 
-  const nextAdmin = !users[idx].is_admin;
+  const nextAdmin = !(users[idx].role === 'admin' || users[idx].is_admin);
   const updatedUser: Profile = {
     ...users[idx],
+    role: nextAdmin ? 'admin' : 'user',
     is_admin: nextAdmin,
     is_golden_verified: nextAdmin ? true : users[idx].is_golden_verified,
     is_verified: nextAdmin ? true : users[idx].is_verified,
@@ -3436,8 +3599,8 @@ export const adminToggleAdminRole = async (targetUserId: string, actorEmail?: st
         created_at: new Date().toISOString(),
       }).then(() => { }, () => { });
 
-      supabase.from('profiles').update({
-        is_admin: true,
+      supabase.from('users').update({
+        role: 'admin',
         is_golden_verified: true,
         is_verified: true,
         updated_at: new Date().toISOString(),
@@ -3445,8 +3608,8 @@ export const adminToggleAdminRole = async (targetUserId: string, actorEmail?: st
     } else {
       supabase.from('notifications').delete().eq('id', `admin_grant_${userEmail || targetUserId}`).then(() => { }, () => { });
 
-      supabase.from('profiles').update({
-        is_admin: false,
+      supabase.from('users').update({
+        role: 'user',
         updated_at: new Date().toISOString(),
       }).eq('id', targetUserId).then(() => { }, () => { });
     }
@@ -3514,7 +3677,7 @@ export const adminBanUser = async (targetUserId: string, actorEmail?: string): P
       created_at: new Date().toISOString(),
     }).then(() => { }, () => { });
 
-    supabase.from('profiles').update({
+    supabase.from('users').update({
       is_banned: true,
       updated_at: new Date().toISOString(),
     }).eq('id', targetUserId).then(() => { }, () => { });
@@ -3609,8 +3772,8 @@ export const adminToggleGoldenVerifyUser = async (targetUserId: string, actorEma
         created_at: new Date().toISOString(),
       }).then(() => { }, () => { });
 
-      // 2. Direct column update in Supabase profiles
-      supabase.from('profiles').update({
+      // 2. Direct column update in Supabase users
+      supabase.from('users').update({
         is_golden_verified: true,
         is_verified: true,
         updated_at: new Date().toISOString(),
@@ -3619,8 +3782,8 @@ export const adminToggleGoldenVerifyUser = async (targetUserId: string, actorEma
       // 1. Remove cloud Golden Grant record
       supabase.from('notifications').delete().eq('id', `golden_grant_${targetUserId}`).then(() => { }, () => { });
 
-      // 2. Direct column update in Supabase profiles
-      supabase.from('profiles').update({
+      // 2. Direct column update in Supabase users
+      supabase.from('users').update({
         is_golden_verified: false,
         updated_at: new Date().toISOString(),
       }).eq('id', targetUserId).then(() => { }, () => { });
@@ -3670,14 +3833,14 @@ export const adminSetPostingTimeout = async (
         created_at: new Date().toISOString(),
       }).then(() => { }, () => { });
 
-      supabase.from('profiles').update({
+      supabase.from('users').update({
         posting_timeout_until: timeoutUntil,
         updated_at: new Date().toISOString(),
       }).eq('id', targetUserId).then(() => { }, () => { });
     } else {
       supabase.from('notifications').delete().eq('id', `timeout_record_${targetUserId}`).then(() => { }, () => { });
 
-      supabase.from('profiles').update({
+      supabase.from('users').update({
         posting_timeout_until: null,
         updated_at: new Date().toISOString(),
       }).eq('id', targetUserId).then(() => { }, () => { });
@@ -3722,7 +3885,7 @@ export const adminUnbanUser = async (targetUserId: string, actorEmail?: string):
   const supabase = getSupabaseClient();
   if (supabase) {
     supabase.from('notifications').delete().eq('id', `ban_record_${targetUserId}`).then(() => { }, () => { });
-    supabase.from('profiles').update({ is_banned: false, updated_at: new Date().toISOString() }).eq('id', targetUserId).then(() => { }, () => { });
+    supabase.from('users').update({ is_banned: false, updated_at: new Date().toISOString() }).eq('id', targetUserId).then(() => { }, () => { });
   }
 
   broadcastRealtimeEvent('user_unbanned', { userId: targetUserId });
@@ -3798,9 +3961,10 @@ export const adminDeleteUser = async (targetUserId: string, actorEmail?: string)
   // 8. Delete from Supabase Cloud DB
   const supabase = getSupabaseClient();
   if (supabase) {
-    supabase.from('profiles').delete().eq('id', targetUserId).then(() => { }, () => { });
+    supabase.from('users').delete().eq('id', targetUserId).then(() => { }, () => { });
     supabase.from('posts').delete().eq('user_id', targetUserId).then(() => { }, () => { });
-    supabase.from('votes').delete().eq('user_id', targetUserId).then(() => { }, () => { });
+    supabase.from('likes').delete().eq('user_id', targetUserId).then(() => { }, () => { });
+    supabase.from('replies').delete().eq('user_id', targetUserId).then(() => { }, () => { });
     supabase.from('notifications').delete().eq('user_id', targetUserId).then(() => { }, () => { });
     supabase.from('notifications').delete().eq('actor_id', targetUserId).then(() => { }, () => { });
     supabase.from('notifications').delete().eq('id', `admin_grant_${targetUser.email}`).then(() => { }, () => { });
@@ -4159,13 +4323,175 @@ export const deletePostComment = async (
   // 2. Supabase delete
   const supabase = getSupabaseClient();
   if (supabase) {
-    await supabase.from('comments').delete().eq('id', commentId);
+    await supabase.from('replies').delete().eq('id', commentId);
   }
 
   await syncWithServer();
   window.dispatchEvent(new Event('aether_storage_sync'));
   if (syncChannel) syncChannel.postMessage('sync');
   return true;
+};
+
+/* ==========================================================================
+   ADMIN PASSWORD RESET, CONTENT MODERATION, REPORTS & PLATFORM CONTROLS
+   ========================================================================== */
+
+export const adminResetUserPassword = async (
+  targetUserId: string,
+  newPassword: string,
+  actorIdentifier?: string
+): Promise<{ success: boolean; message: string }> => {
+  if (actorIdentifier && !isUserAdmin(actorIdentifier)) {
+    return { success: false, message: 'Unauthorized: Admin privileges required.' };
+  }
+  if (!newPassword || newPassword.trim().length < 6) {
+    return { success: false, message: 'New password must be at least 6 characters.' };
+  }
+
+  const users = getItem<Profile[]>(STORAGE_KEYS.REAL_USERS, []);
+  const idx = users.findIndex(u => u.id === targetUserId);
+  if (idx === -1) {
+    return { success: false, message: 'User not found.' };
+  }
+
+  const hashed = await hashPassword(newPassword.trim());
+  users[idx] = {
+    ...users[idx],
+    password_hash: hashed,
+    updated_at: new Date().toISOString(),
+  };
+  setItem(STORAGE_KEYS.REAL_USERS, users);
+  await saveProfileToCloud(users[idx]);
+  await syncWithServer();
+  window.dispatchEvent(new Event('aether_storage_sync'));
+
+  return { success: true, message: `Password reset for @${users[idx].username}.` };
+};
+
+export const getAllComments = (): PostComment[] => {
+  const comments = getItem<PostComment[]>(STORAGE_KEYS.POST_COMMENTS, []);
+  const users = getRealUsers();
+  const userMap = new Map<string, Profile>();
+  users.forEach(u => userMap.set(u.id, u));
+
+  return comments
+    .map(c => ({
+      ...c,
+      user: userMap.get(c.user_id) || c.user,
+      reply_to_user: c.reply_to_user_id ? userMap.get(c.reply_to_user_id) : undefined,
+    }))
+    .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+};
+
+export const getContentReports = (): ContentReport[] => {
+  return getItem<ContentReport[]>(STORAGE_KEYS.REPORTS, []).sort(
+    (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+  );
+};
+
+export const submitContentReport = async (data: {
+  reporter_id: string;
+  target_type: 'post' | 'reply' | 'user';
+  target_id: string;
+  reason: string;
+  details?: string;
+}): Promise<ContentReport> => {
+  const reports = getItem<ContentReport[]>(STORAGE_KEYS.REPORTS, []);
+  const newReport: ContentReport = {
+    id: `rpt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    reporter_id: data.reporter_id,
+    target_type: data.target_type,
+    target_id: data.target_id,
+    reason: data.reason,
+    details: data.details || '',
+    status: 'open',
+    resolved_by: null,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+
+  reports.unshift(newReport);
+  setItem(STORAGE_KEYS.REPORTS, reports);
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    supabase.from('reports').upsert(newReport).then(() => { }, () => { });
+  }
+
+  window.dispatchEvent(new Event('aether_storage_sync'));
+  if (syncChannel) syncChannel.postMessage('sync');
+  return newReport;
+};
+
+export const adminResolveReport = async (
+  reportId: string,
+  status: 'resolved' | 'dismissed',
+  adminId: string
+): Promise<boolean> => {
+  if (!isUserAdmin(adminId)) return false;
+  const reports = getItem<ContentReport[]>(STORAGE_KEYS.REPORTS, []);
+  const idx = reports.findIndex(r => r.id === reportId);
+  if (idx === -1) return false;
+
+  const now = new Date().toISOString();
+  reports[idx] = {
+    ...reports[idx],
+    status,
+    resolved_by: adminId,
+    updated_at: now,
+  };
+  setItem(STORAGE_KEYS.REPORTS, reports);
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    supabase.from('reports').update({ status, resolved_by: adminId, updated_at: now }).eq('id', reportId).then(() => { }, () => { });
+  }
+
+  window.dispatchEvent(new Event('aether_storage_sync'));
+  if (syncChannel) syncChannel.postMessage('sync');
+  return true;
+};
+
+export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
+  id: 'global',
+  signups_enabled: true,
+  maintenance_mode: false,
+  pinned_announcement: '',
+  announcement_active: false,
+};
+
+export const getPlatformSettings = (): PlatformSettings => {
+  const saved = getItem<PlatformSettings | null>(STORAGE_KEYS.PLATFORM_SETTINGS, null);
+  return saved ? { ...DEFAULT_PLATFORM_SETTINGS, ...saved } : DEFAULT_PLATFORM_SETTINGS;
+};
+
+export const updatePlatformSettings = async (
+  updates: Partial<PlatformSettings>,
+  actorIdentifier?: string
+): Promise<PlatformSettings> => {
+  if (actorIdentifier && !isUserAdmin(actorIdentifier)) {
+    throw new Error('Unauthorized: Admin privileges required.');
+  }
+
+  const current = getPlatformSettings();
+  const next: PlatformSettings = {
+    ...current,
+    ...updates,
+    id: 'global',
+    updated_at: new Date().toISOString(),
+  };
+
+  setItem(STORAGE_KEYS.PLATFORM_SETTINGS, next);
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    supabase.from('platform_settings').upsert(next, { onConflict: 'id' }).then(() => { }, () => { });
+  }
+
+  await broadcastRealtimeEvent('platform_settings_updated', next);
+  window.dispatchEvent(new Event('aether_storage_sync'));
+  if (syncChannel) syncChannel.postMessage('sync');
+  return next;
 };
 
 /* ==========================================================================
